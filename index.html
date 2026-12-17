@@ -41,6 +41,17 @@
       border-radius: 8px;
       box-shadow: 0 1px 3px rgba(0,0,0,0.08);
     }
+    /* ข้อความกระพริบ */
+@keyframes blinkText {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.2; }
+}
+.blink-text {
+  animation: blinkText 1.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .blink-text { animation: none; }
+}
   </style>
 </head>
 <body class="bg-slate-50 min-h-screen flex flex-col text-slate-800">
@@ -185,6 +196,7 @@
             <div>
               <p class="text-sm text-slate-500">สรุปการเข้าเรียน</p>
               <p id="attendanceSummary" class="text-2xl font-bold text-indigo-600">0 / 0 การทดลอง</p>
+              <p id="pendingSummary" class="hidden text-xs text-amber-600 font-medium mt-1"></p>
             </div>
             <div class="flex flex-col items-start sm:items-end gap-1.5">
               <span class="text-rose-600 text-xs sm:text-sm font-semibold flex items-center gap-1">
@@ -193,8 +205,8 @@
                 </svg>
                 นักศึกษาที่มีเวลาเรียนไม่ถึง 80% หรือขาดเรียนมากกว่า 2 การทดลอง "จะหมดสิทธิ์สอบปลายภาค"
               </span>
-              <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200">
-                ⚠️ สถิติจะอัพเดททุกๆวันศุกร์ เวลา 13:00 น.
+              <span class="blink-text inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200">
+                   ⚠️ สถิติจะอัพเดททุกๆวันศุกร์ เวลา 13:00 น.
               </span>
             </div>
           </div>
@@ -552,7 +564,7 @@
         return byDate() || byLab();
       });
 
-      const todayYMD = toStandardYMD(new Date());
+      const todayYMD = todayBkkYMD();
 
       sortedLabs.forEach(lab => {
         const isToday = toStandardYMD(lab.date) === todayYMD;
@@ -580,11 +592,8 @@
     // ---------- แท็บ 2: เรียนวันนี้ ----------
     function renderToday() {
       const todayEl = document.getElementById("todayContent");
-      const now = new Date();
-      const y = now.getFullYear();
-      const m = ("0" + (now.getMonth() + 1)).slice(-2);
-      const d = ("0" + now.getDate()).slice(-2);
-      const todayStr = `${y}-${m}-${d}`;
+      const todayStr = todayBkkYMD();
+      const [y, m, d] = todayStr.split("-");
       const todayDisplayStr = `${d}/${m}/${y}`;
 
       const todayLab = currentStudent.labs.find(lab => toStandardYMD(lab.date) === todayStr);
@@ -613,67 +622,143 @@
       }
     }
 
-    // ---------- แท็บ 3: สถิติการเข้าเรียน ----------
-    function renderAttendance() {
-      const MAX_ABSENT = 2;
+// ================= เวลาประเทศไทย + รอบอัพเดท (ทุกวันศุกร์ 13:00 น.) =================
+const UPDATE_WEEKDAY = 5;    // 5 = วันศุกร์
+const UPDATE_HOUR    = 13;   // 13:00 น.
+const APP_TIMEZONE   = "Asia/Bangkok";
 
-      const tbody = document.getElementById("attendanceTable");
-      tbody.innerHTML = "";
+// คืนค่าเวลาปัจจุบันตามเวลาไทย
+//  ymd = "YYYY-MM-DD" (วันที่ตามเวลาไทย)
+//  ts  = ตัวเลขเวลา (wall-clock ไทย) ไว้ใช้เปรียบเทียบกับ deadline
+function getBangkokNow() {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: APP_TIMEZONE,
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hour12: false
+  }).formatToParts(new Date());
 
-      const now = new Date();
-      const todayStr = `${now.getFullYear()}-${("0" + (now.getMonth() + 1)).slice(-2)}-${("0" + now.getDate()).slice(-2)}`;
+  const p = {};
+  parts.forEach(x => { p[x.type] = x.value; });
 
-      let attendedCount = 0;
-      let absentCount = 0;
-      const totalLabs = currentStudent.labs.length;
+  let hour = Number(p.hour);
+  if (hour === 24) hour = 0;   // บางเบราว์เซอร์คืน 24 แทน 00
 
-      currentStudent.labs.forEach(lab => {
-        const isAttended = lab.checkIn && String(lab.checkIn).trim() !== "";
-        const isPast = toStandardYMD(lab.date) < todayStr;
-        const isAbsent = !isAttended && isPast;
+  return {
+    ymd: `${p.year}-${p.month}-${p.day}`,
+    ts: Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), hour, Number(p.minute))
+  };
+}
 
-        let badge = "";
-        if (isAttended) {
-          attendedCount++;
-          badge = `<span class="text-emerald-700 font-medium text-xs bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md">${formatTimeDisplay(lab.checkIn)}</span>`;
-        } else if (isAbsent) {
-          absentCount++;
-          badge = `<span class="text-rose-700 font-medium text-xs bg-rose-50 border border-rose-200 px-2.5 py-1 rounded-md">ขาดเรียน</span>`;
-        } else {
-          badge = `<span class="text-slate-400 text-xs bg-slate-100 px-2.5 py-1 rounded-md">ยังไม่เข้าเรียน</span>`;
-        }
+function todayBkkYMD() {
+  return getBangkokNow().ymd;
+}
 
-        tbody.innerHTML += `
-          <tr class="hover:bg-slate-50 transition">
-            <td class="py-3 font-semibold text-slate-700">Lab ${lab.labNo}</td>
-            <td class="py-3 text-slate-600">${lab.labName}</td>
-            <td class="py-3 text-right">${badge}</td>
-          </tr>
-        `;
-      });
+// รอบตัดสินของการทดลอง = วันศุกร์ 13:00 ที่ใกล้ที่สุด นับจาก "วันเรียนเอง"
+//  - เรียนวันศุกร์ (ก่อน 13:00) → ตัดสินศุกร์ 13:00 วันเดียวกัน
+//  - เรียนวันศุกร์ (เริ่ม 13:00 เป็นต้นไป) → ตัดสินศุกร์ถัดไป (กันขาดเรียนก่อนถึงเวลาเรียน)
+//  - เรียนวันอื่น → ตัดสินศุกร์ 13:00 ถัดไป
+function getUpdateDeadline(labDateStr, labTimeStr) {
+  const m = String(labDateStr || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
 
-      document.getElementById("attendanceSummary").textContent = `${attendedCount} / ${totalLabs} การทดลอง`;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
 
-      const box   = document.getElementById("absenceAlert");
-      const icon  = document.getElementById("absenceAlertIcon");
-      const title = document.getElementById("absenceAlertTitle");
-      const text  = document.getElementById("absenceAlertText");
+  const tm = String(labTimeStr || "").match(/(\d{1,2}):(\d{2})/);
+  const labMinutes = tm ? Number(tm[1]) * 60 + Number(tm[2]) : 0;
 
-      if (absentCount > MAX_ABSENT) {
-        box.className = "p-4 rounded-xl border bg-rose-50 border-rose-300 text-rose-700";
-        icon.textContent = "🚫";
-        title.textContent = "แจ้งเตือน: ขาดเรียนเกินกำหนด";
-        text.textContent = `คุณขาดเรียน ${absentCount} การทดลอง (เกิน ${MAX_ABSENT} การทดลอง) จึงหมดสิทธิ์สอบปลายภาค`;
-      } else if (absentCount === MAX_ABSENT) {
-        box.className = "p-4 rounded-xl border bg-amber-50 border-amber-300 text-amber-700";
-        icon.textContent = "⚠️";
-        title.textContent = "คำเตือน: ขาดเรียนครบ 2 การทดลองแล้ว";
-        text.textContent = "หากขาดเรียนอีก 1 การทดลองจะหมดสิทธิ์สอบปลายภาค";
-      } else {
-        box.className = "hidden";
-      }
+  // เรียนวันศุกร์แต่เริ่มหลังเวลาตัดสิน → เลื่อนไปศุกร์ถัดไป
+  if (d.getUTCDay() === UPDATE_WEEKDAY && labMinutes >= UPDATE_HOUR * 60) {
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  // เดินหน้าไปจนถึงวันศุกร์ (ถ้าวันเรียนเป็นวันศุกร์อยู่แล้วจะไม่ขยับ)
+  while (d.getUTCDay() !== UPDATE_WEEKDAY) {
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+
+  return {
+    ymd: d.toISOString().slice(0, 10),
+    ts: d.getTime() + UPDATE_HOUR * 3600 * 1000
+  };
+}
+
+// ---------- แท็บ 3: สถิติการเข้าเรียน ----------
+function renderAttendance() {
+  const MAX_ABSENT = 2;
+
+  const tbody = document.getElementById("attendanceTable");
+  tbody.innerHTML = "";
+
+  const nowBkk = getBangkokNow();
+  const todayStr = nowBkk.ymd;
+
+  let attendedCount = 0;
+  let absentCount = 0;
+  let pendingCount = 0;
+  const totalLabs = currentStudent.labs.length;
+
+  currentStudent.labs.forEach(lab => {
+    const isAttended = lab.checkIn && String(lab.checkIn).trim() !== "";
+    const labYMD = toStandardYMD(lab.date);
+    const isPast = labYMD < todayStr;                              // วันเรียนผ่านไปแล้ว (ตามเวลาไทย)
+    const deadline = getUpdateDeadline(labYMD, lab.time);          // ศุกร์ 13:00 ที่จะตัดสิน
+    const reachedUpdate = deadline ? nowBkk.ts >= deadline.ts : false;
+
+    const isAbsent  = !isAttended && reachedUpdate;                // ถึงรอบตัดสินแล้ว ไม่มีเวลาเข้าเรียน
+    const isPending = !isAttended && !reachedUpdate && isPast;     // วันเรียนผ่านแล้ว แต่ยังไม่ถึงรอบตัดสิน
+
+    let badge = "";
+    if (isAttended) {
+      attendedCount++;
+      badge = `<span class="text-emerald-700 font-medium text-xs bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md">${formatTimeDisplay(lab.checkIn)}</span>`;
+    } else if (isAbsent) {
+      absentCount++;
+      badge = `<span class="text-rose-700 font-medium text-xs bg-rose-50 border border-rose-200 px-2.5 py-1 rounded-md">ขาดเรียน</span>`;
+    } else if (isPending) {
+      pendingCount++;
+      badge = `<span class="text-amber-700 font-medium text-xs bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-md"
+                     title="จะอัพเดทสถานะวันศุกร์ที่ ${formatDateDisplay(deadline.ymd)} เวลา 13:00 น.">⏳ รออัพเดท</span>`;
+    } else {
+      badge = `<span class="text-slate-400 text-xs bg-slate-100 px-2.5 py-1 rounded-md">ยังไม่เข้าเรียน</span>`;
     }
 
+    tbody.innerHTML += `
+      <tr class="hover:bg-slate-50 transition">
+        <td class="py-3 font-semibold text-slate-700">Lab ${lab.labNo}</td>
+        <td class="py-3 text-slate-600">${esc(lab.labName)}</td>
+        <td class="py-3 text-right">${badge}</td>
+      </tr>
+    `;
+  });
+
+  document.getElementById("attendanceSummary").textContent = `${attendedCount} / ${totalLabs} การทดลอง`;
+
+  const pendingEl = document.getElementById("pendingSummary");
+  if (pendingCount > 0) {
+    pendingEl.textContent = `⏳ รออัพเดท ${pendingCount} การทดลอง (ยังไม่นับเป็นขาดเรียน)`;
+    pendingEl.classList.remove("hidden");
+  } else {
+    pendingEl.classList.add("hidden");
+  }
+
+  const box   = document.getElementById("absenceAlert");
+  const icon  = document.getElementById("absenceAlertIcon");
+  const title = document.getElementById("absenceAlertTitle");
+  const text  = document.getElementById("absenceAlertText");
+
+  if (absentCount > MAX_ABSENT) {
+    box.className = "p-4 rounded-xl border bg-rose-50 border-rose-300 text-rose-700";
+    icon.textContent = "🚫";
+    title.textContent = "แจ้งเตือน: ขาดเรียนเกินกำหนด";
+    text.textContent = `คุณขาดเรียน ${absentCount} การทดลอง (เกิน ${MAX_ABSENT} การทดลอง) จึงหมดสิทธิ์สอบปลายภาค`;
+  } else if (absentCount === MAX_ABSENT) {
+    box.className = "p-4 rounded-xl border bg-amber-50 border-amber-300 text-amber-700";
+    icon.textContent = "⚠️";
+    title.textContent = "คำเตือน: ขาดเรียนครบ 2 การทดลองแล้ว";
+    text.textContent = "หากขาดเรียนอีก 1 การทดลองจะหมดสิทธิ์สอบปลายภาค";
+  } else {
+    box.className = "hidden";
+  }
+}
     // ---------- แท็บ 4: QR Code ----------
     function renderQrCode() {
       const qrContainer = document.getElementById("qrcode");
@@ -814,6 +899,11 @@
       e.preventDefault();
       downloadReport(a.dataset.lab);
     });
+    // ตรวจสอบสถานะใหม่ทุก 1 นาที เผื่อกรณีเปิดหน้าเว็บค้างไว้ข้ามเวลา 13:00 วันศุกร์
+setInterval(() => {
+  if (currentStudent) renderAttendance();
+}, 60000);
+    
     // เปิดหน้าเว็บครั้งแรก
     updateSortUI();   // ★ เพิ่ม
     switchTab(1);
